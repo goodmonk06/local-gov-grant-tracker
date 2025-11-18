@@ -1,4 +1,4 @@
-// Prisma schema for local-gov-grant-tracker
+// Prisma schema for local-gov-grant-tracker - Phase 3
 
 generator client {
   provider = "prisma-client-js"
@@ -9,52 +9,366 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// 補助金・助成金情報
-model Grant {
-  id        String   @id @default(cuid())
-  title     String
-  issuer    String   // 発行機関
-  region    String   // 対象地域
-  deadline  DateTime // 締切日
-  url       String
-  category  String   // カテゴリ（環境、IT、地域活性化など）
-  rawText   String   @db.Text // スクレイプした生データ
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+// ============================================================================
+// CORE DOMAIN ENTITIES
+// ============================================================================
 
-  matchScores MatchScore[]
+// 組織（マルチテナント対応）
+model Organization {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?  @db.Text
+  settings    Json     @default("{}") // organization-specific settings
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members  OrganizationMember[]
+  projects ProjectProfile[]
+  applications GrantApplication[]
+  alerts   Alert[]
+  savedSearches SavedSearch[]
+  activityLogs ActivityLog[]
+
+  @@index([slug])
+}
+
+// 組織メンバー
+model OrganizationMember {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String   // Future: link to auth system
+  email          String
+  role           MemberRole
+  permissions    Json     @default("[]")
+  joinedAt       DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, email])
+  @@index([organizationId])
+  @@index([email])
+}
+
+enum MemberRole {
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+// 補助金・助成金情報（拡張版）
+model Grant {
+  id                   String      @id @default(cuid())
+  title                String
+  issuer               String      // 発行機関
+  region               String      // 対象地域
+  deadline             DateTime    // 締切日
+  url                  String
+  category             String      // カテゴリ
+  rawText              String      @db.Text
+
+  // Phase 3 additions
+  status               GrantStatus @default(ACTIVE)
+  fundingAmountMin     Int?        // 最小助成額
+  fundingAmountMax     Int?        // 最大助成額
+  eligibilityCriteria  String?     @db.Text
+  requiredDocuments    Json        @default("[]") // ["事業計画書", "決算書"]
+  applicationProcess   String?     @db.Text
+  contactInfo          Json?       // {email, phone, website}
+  tags                 Json        @default("[]") // ["環境", "中小企業"]
+  metadata             Json        @default("{}") // extensible field
+
+  sourceUrl            String?     // original scrape source
+  lastScrapedAt        DateTime?
+
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  matchScores   MatchScore[]
+  applications  GrantApplication[]
+  alerts        Alert[]
 
   @@index([region])
   @@index([category])
   @@index([deadline])
+  @@index([status])
 }
 
-// 自社プロジェクトプロフィール
+enum GrantStatus {
+  ACTIVE      // 公募中
+  CLOSED      // 締切
+  DRAFT       // 未公開
+  ARCHIVED    // アーカイブ
+}
+
+// プロジェクトプロフィール（拡張版）
 model ProjectProfile {
-  id           String   @id @default(cuid())
-  name         String
-  description  String   @db.Text
-  targetRegion String   // 対象地域
-  budgetRange  String   // 予算規模
-  tags         Json     // ["環境", "再生可能エネルギー", "地域活性化"] など
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             String   @id @default(cuid())
+  organizationId String?
 
-  matchScores MatchScore[]
+  name           String
+  description    String   @db.Text
+  targetRegion   String
+  budgetRange    String
+  tags           Json     // ["環境", "再生可能エネルギー"]
+
+  // Phase 3 additions
+  status         ProjectStatus @default(ACTIVE)
+  estimatedBudget Int?
+  startDate      DateTime?
+  endDate        DateTime?
+  teamMembers    Json     @default("[]") // [{name, role, email}]
+  objectives     String?  @db.Text
+  expectedOutcomes String? @db.Text
+  metadata       Json     @default("{}")
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization  Organization?     @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  matchScores   MatchScore[]
+  applications  GrantApplication[]
+
+  @@index([organizationId])
+  @@index([status])
 }
 
-// マッチングスコア
+enum ProjectStatus {
+  ACTIVE
+  PLANNING
+  ON_HOLD
+  COMPLETED
+  ARCHIVED
+}
+
+// マッチングスコア（拡張版）
 model MatchScore {
-  id        String   @id @default(cuid())
-  grantId   String
-  projectId String
-  score     Float    // 0-100のスコア
-  reasons   Json     // マッチした理由の配列 [{"factor": "region", "detail": "..."}]
-  createdAt DateTime @default(now())
+  id         String    @id @default(cuid())
+  grantId    String
+  projectId  String
+  score      Float     // 0-100
+  reasons    Json      // [{factor, detail, score}]
+
+  // Phase 3 additions
+  viewedAt   DateTime?
+  dismissedAt DateTime?
+  userFeedback Json?   // {helpful: boolean, reason: string}
+
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   grant   Grant          @relation(fields: [grantId], references: [id], onDelete: Cascade)
   project ProjectProfile @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@unique([grantId, projectId])
   @@index([projectId, score])
+  @@index([viewedAt])
+}
+
+// ============================================================================
+// APPLICATION TRACKING
+// ============================================================================
+
+// 補助金申請
+model GrantApplication {
+  id             String            @id @default(cuid())
+  organizationId String
+  projectId      String
+  grantId        String
+
+  status         ApplicationStatus @default(DRAFT)
+  submittedAt    DateTime?
+  decidedAt      DateTime?
+
+  // Application details
+  proposalTitle  String?
+  requestedAmount Int?
+  documents      Json              @default("[]") // [{name, url, type, uploadedAt}]
+  notes          String?           @db.Text
+  internalNotes  String?           @db.Text // team-only notes
+
+  // Outcome
+  approvedAmount Int?
+  rejectionReason String?          @db.Text
+  conditions     String?           @db.Text
+
+  metadata       Json              @default("{}")
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      ProjectProfile  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  grant        Grant           @relation(fields: [grantId], references: [id], onDelete: Restrict)
+
+  history      ApplicationHistory[]
+  activityLogs ActivityLog[]
+
+  @@index([organizationId])
+  @@index([projectId])
+  @@index([grantId])
+  @@index([status])
+  @@index([submittedAt])
+}
+
+enum ApplicationStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  ADDITIONAL_INFO_REQUESTED
+  APPROVED
+  PARTIALLY_APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+// 申請履歴
+model ApplicationHistory {
+  id            String   @id @default(cuid())
+  applicationId String
+
+  fromStatus    ApplicationStatus?
+  toStatus      ApplicationStatus
+  comment       String?  @db.Text
+  changedBy     String?  // user email or system
+
+  createdAt     DateTime @default(now())
+
+  application GrantApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// ALERTS & NOTIFICATIONS
+// ============================================================================
+
+// アラート設定
+model Alert {
+  id             String     @id @default(cuid())
+  organizationId String
+
+  name           String
+  description    String?    @db.Text
+  type           AlertType
+  active         Boolean    @default(true)
+
+  // Alert conditions
+  filters        Json       // {category: ["環境"], region: "東京都", ...}
+  minMatchScore  Float?
+  daysBefore     Int?       // For deadline alerts
+
+  // Delivery settings
+  channels       Json       @default("[]") // ["email", "slack", "webhook"]
+  recipients     Json       @default("[]") // [email addresses]
+  webhookUrl     String?
+
+  // For specific grant tracking
+  grantId        String?
+
+  lastTriggeredAt DateTime?
+
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  grant        Grant?       @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  deliveries AlertDelivery[]
+
+  @@index([organizationId])
+  @@index([type])
+  @@index([active])
+}
+
+enum AlertType {
+  NEW_GRANT_MATCH     // New grant matching criteria
+  DEADLINE_REMINDER   // Deadline approaching
+  HIGH_SCORE_MATCH    // Match score above threshold
+  STATUS_CHANGE       // Grant status changed
+  NEW_GRANT_CATEGORY  // New grant in watched category
+}
+
+// アラート配信履歴
+model AlertDelivery {
+  id          String         @id @default(cuid())
+  alertId     String
+
+  channel     String         // email, slack, webhook
+  recipient   String?        // email address or slack channel
+  status      DeliveryStatus @default(PENDING)
+  errorMessage String?       @db.Text
+
+  payload     Json           // actual message content
+
+  sentAt      DateTime?
+  createdAt   DateTime       @default(now())
+
+  alert Alert @relation(fields: [alertId], references: [id], onDelete: Cascade)
+
+  @@index([alertId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+enum DeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+  BOUNCED
+}
+
+// ============================================================================
+// SAVED SEARCHES & USER PREFERENCES
+// ============================================================================
+
+// 保存検索
+model SavedSearch {
+  id             String   @id @default(cuid())
+  organizationId String
+
+  name           String
+  description    String?  @db.Text
+  filters        Json     // search criteria
+  alertEnabled   Boolean  @default(false)
+
+  createdBy      String   // user email
+  lastUsedAt     DateTime?
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([createdBy])
+}
+
+// ============================================================================
+// ACTIVITY LOGGING & AUDIT
+// ============================================================================
+
+// アクティビティログ
+model ActivityLog {
+  id             String       @id @default(cuid())
+  organizationId String
+
+  action         String       // "project.created", "application.submitted"
+  entityType     String       // "Project", "Application", "Grant"
+  entityId       String
+
+  actor          String?      // user email
+  details        Json         @default("{}")
+
+  applicationId  String?
+
+  createdAt      DateTime     @default(now())
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  application  GrantApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([entityType, entityId])
+  @@index([action])
+  @@index([createdAt])
 }
