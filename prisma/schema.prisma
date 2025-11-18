@@ -1,0 +1,60 @@
+// Prisma schema for local-gov-grant-tracker
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 補助金・助成金情報
+model Grant {
+  id        String   @id @default(cuid())
+  title     String
+  issuer    String   // 発行機関
+  region    String   // 対象地域
+  deadline  DateTime // 締切日
+  url       String
+  category  String   // カテゴリ（環境、IT、地域活性化など）
+  rawText   String   @db.Text // スクレイプした生データ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  matchScores MatchScore[]
+
+  @@index([region])
+  @@index([category])
+  @@index([deadline])
+}
+
+// 自社プロジェクトプロフィール
+model ProjectProfile {
+  id           String   @id @default(cuid())
+  name         String
+  description  String   @db.Text
+  targetRegion String   // 対象地域
+  budgetRange  String   // 予算規模
+  tags         Json     // ["環境", "再生可能エネルギー", "地域活性化"] など
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  matchScores MatchScore[]
+}
+
+// マッチングスコア
+model MatchScore {
+  id        String   @id @default(cuid())
+  grantId   String
+  projectId String
+  score     Float    // 0-100のスコア
+  reasons   Json     // マッチした理由の配列 [{"factor": "region", "detail": "..."}]
+  createdAt DateTime @default(now())
+
+  grant   Grant          @relation(fields: [grantId], references: [id], onDelete: Cascade)
+  project ProjectProfile @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([grantId, projectId])
+  @@index([projectId, score])
+}
