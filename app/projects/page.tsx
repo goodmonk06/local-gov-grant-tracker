@@ -74,13 +74,16 @@ export default async function ProjectsPage() {
                       ))}
                     </div>
                   </div>
-                  <div className="ml-4">
+                  <div className="ml-4 flex flex-col gap-2 items-end">
                     <a
                       href={`/projects/${project.id}/edit`}
                       className="text-blue-600 hover:text-blue-800 text-sm font-medium"
                     >
                       編集
                     </a>
+                    <div className="text-xs text-gray-500">
+                      {new Date(project.createdAt).toLocaleDateString('ja-JP')}
+                    </div>
                   </div>
                 </div>
               </div>
