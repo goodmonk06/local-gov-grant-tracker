@@ -11,7 +11,7 @@
     "test:ui": "vitest --ui",
     "db:migrate": "prisma migrate dev",
     "db:push": "prisma db push",
-    "db:seed": "tsx prisma/seed.ts",
+    "db:seed": "tsx prisma/seed-phase3.ts",
     "db:studio": "prisma studio",
     "scrape": "tsx scripts/scrape-example.ts",
     "match": "tsx scripts/run-matcher.ts"
